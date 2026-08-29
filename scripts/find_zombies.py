@@ -76,14 +76,24 @@ def parse_etime(etime):
     return days * 86400 + hours * 3600 + minutes * 60 + seconds
 
 
-# Patterns that mark a PPID==1 process as deliberate-by-design, not orphaned:
-# OS-bundled binaries, app extensions, and crash handlers all legitimately
-# detach from their launching app. Matched against the full command path.
-SYSTEM_NOISE_PATTERNS = (
-    "/System/",
-    "/Library/CoreServices/",
-    "/Library/Frameworks/",
-    "/Library/PrivateFrameworks/",
+# Locations owned by the OS. A binary living here is a system service, so a
+# PPID==1 process from one of these is expected rather than orphaned.
+#
+# These are matched against the START of the path, not as substrings. That
+# distinction is the whole point: "/Library/Frameworks/" appears in the middle
+# of plenty of user-owned paths — Xcode ships its Python at
+# /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/...,
+# and python.org installs to /Library/Frameworks/Python.framework/. A
+# substring match silently swallowed every process run through those
+# interpreters, which is exactly the forgotten-dev-server case this script
+# exists to find. (Found in the field: a `python -m http.server` orphaned for
+# 15 days that this filter had been hiding.)
+SYSTEM_PATH_PREFIXES = ("/System/",)
+
+# Markers matched ANYWHERE in the path, because these components are designed
+# to detach from their parent no matter which app bundle ships them — a crash
+# handler in particular has to outlive the process it reports on.
+DETACHED_BY_DESIGN_MARKERS = (
     ".appex/",
     "XPCServices/",
     "crashpad_handler",
@@ -91,7 +101,9 @@ SYSTEM_NOISE_PATTERNS = (
 
 
 def is_system_noise(command):
-    return any(p in command for p in SYSTEM_NOISE_PATTERNS)
+    return command.startswith(SYSTEM_PATH_PREFIXES) or any(
+        m in command for m in DETACHED_BY_DESIGN_MARKERS
+    )
 
 
 def launchd_managed_pids():
